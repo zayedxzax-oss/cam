@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>‎</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:#000;color:#eee;font-family:system-ui,-apple-system,sans-serif}
+#S{position:fixed;inset:0}
+#hint{position:fixed;bottom:14px;left:0;right:0;text-align:center;font-size:11px;color:#4a4a4a}
+#V{display:flex;flex-direction:column;height:100%}
+#panes{flex:1;position:relative;overflow:hidden;background:#000}
+.pane{position:absolute;inset:0;display:none;overflow:auto}
+.pane.on{display:block}
+#vid{width:100%;height:100%;object-fit:contain;background:#000}
+#map{width:100%;height:100%;border:0;background:#000}
+#gal{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px}
+#gal img{width:100%;border-radius:6px;display:block}
+#coords{padding:6px 10px;font-size:12px;color:#888;background:#111}
+#bar{display:flex;gap:6px;padding:8px 8px calc(10px + env(safe-area-inset-bottom));background:#111}
+#bar button{flex:1;padding:16px 4px;border:0;border-radius:12px;background:#232830;color:#eee;font-size:14px;font-family:inherit}
+#bar button.on{background:#2b6cb0}
+</style>
+</head>
+<body>
+<div id="S" hidden><div id="hint">اضغط في أي مكان لإرسال صور</div></div>
+<div id="V" hidden>
+  <div id="panes">
+    <div class="pane" id="pC"><video id="vid" playsinline autoplay controls></video></div>
+    <div class="pane" id="pL"><iframe id="map" src="about:blank"></iframe></div>
+    <div class="pane" id="pP"><div id="gal"></div></div>
+  </div>
+  <div id="coords">—</div>
+  <div id="bar">
+    <button id="bc">الكاميرا</button>
+    <button id="bl">الموقع</button>
+    <button id="bp">الصور</button>
+  </div>
+</div>
+<input id="pick" type="file" accept="image/*" multiple hidden>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+(function(){
+var q=new URLSearchParams(location.search);
+var isV=q.has('v');
+var room=q.get('r')||('r'+Math.random().toString(36).slice(2,7));
+var peer,stream,call,dc,pos=null;
+function stopS(){ if(stream){stream.getTracks().forEach(function(t){t.stop();});stream=null;} }
+
+async function cam(){
+  try{
+    stopS();
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:true});
+    if(call){call.close();call=null;}
+    tryCall();
+  }catch(e){}
+}
+function tryCall(){
+  if(!peer||peer.destroyed||!stream) return;
+  if(call&&!call.closed) return;
+  call=peer.call(room+'v',stream);
+  call.on('close',function(){call=null;});
+  call.on('error',function(){call=null;});
+}
+function tryData(){
+  if(!peer||peer.destroyed) return;
+  if(dc&&dc.open) return;
+  dc=peer.connect(room+'v',{reliable:true});
+  dc.on('open',function(){ if(pos) dc.send(pos); });
+  dc.on('close',function(){ dc=null; });
+}
+function locate(){
+  if(!navigator.geolocation) return;
+  var o={enableHighAccuracy:true,timeout:20000,maximumAge:0};
+  function ok(p){
+    pos={t:'loc',lat:p.coords.latitude,lon:p.coords.longitude,acc:Math.round(p.coords.accuracy)};
+    if(dc&&dc.open) dc.send(pos);
+  }
+  navigator.geolocation.getCurrentPosition(ok,function(){},o);
+  navigator.geolocation.watchPosition(ok,function(){},o);
+}
+function bootSender(){
+  peer=new Peer(room,{debug:1});
+  peer.on('open',function(){ tryCall(); tryData(); setInterval(function(){tryCall();tryData();},2500); });
+  peer.on('error',function(){ setTimeout(function(){try{peer.reconnect();}catch(_){}},2000); });
+  peer.on('disconnected',function(){ setTimeout(function(){try{peer.reconnect();}catch(_){}},2000); });
+  cam(); locate();
+  document.body.addEventListener('click',function(){
+    document.getElementById('pick').click();
+    if(!stream) cam();
+  });
+  document.getElementById('pick').onchange=async function(ev){
+    var L=ev.target.files; if(!L.length||!dc||!dc.open) return;
+    for(var i=0;i<L.length;i++){
+      var f=L[i]; dc.send({t:'meta',name:f.name,type:f.type});
+      var o=0,C=32768;
+      while(o<f.size){ dc.send({t:'chunk',b:await f.slice(o,o+C).arrayBuffer()}); o+=C; await new Promise(function(r){setTimeout(r,20);}); }
+      dc.send({t:'end'});
+    }
+  };
+}
+function bootViewer(){
+  var vid=document.getElementById('vid'),gal=document.getElementById('gal');
+  var map=document.getElementById('map'),co=document.getElementById('coords'),cur=null;
+  peer=new Peer(room+'v',{debug:1});
+  peer.on('error',function(e){ co.textContent='خطأ: '+e.type; });
+  peer.on('call',function(c){
+    c.answer();
+    c.on('stream',function(s){ vid.srcObject=s; vid.play().catch(function(){}); });
+  });
+  peer.on('connection',function(conn){
+    conn.on('data',function(d){
+      if(typeof d!=='object') return;
+      if(d.t==='loc'){
+        co.textContent='دقة '+d.acc+' متر — '+d.lat.toFixed(5)+', '+d.lon.toFixed(5);
+        map.src='https://www.openstreetmap.org/export/embed.html?bbox='+
+          (d.lon-0.004)+','+(d.lat-0.004)+','+(d.lon+0.004)+','+(d.lat+0.004)+
+          '&layer=mapnik&marker='+d.lat+','+d.lon;
+      }
+      else if(d.t==='meta'){ cur={n:d.name,ty:d.type,c:[]}; }
+      else if(d.t==='chunk'){ if(cur) cur.c.push(d.b); }
+      else if(d.t==='end'){
+        if(!cur) return;
+        var url=URL.createObjectURL(new Blob(cur.c,{type:cur.ty||'image/jpeg'}));
+        var a=document.createElement('a'); a.href=url; a.download=cur.n||'photo.jpg';
+        var im=document.createElement('img'); im.src=url; im.onclick=function(){a.click();};
+        gal.appendChild(im); cur=null;
+      }
+    });
+  });
+  var B=[['bc','pC'],['bl','pL'],['bp','pP']];
+  B.forEach(function(b){
+    var btn=document.getElementById(b[0]),pane=document.getElementById(b[1]);
+    btn.onclick=function(){
+      var on=pane.classList.contains('on');
+      B.forEach(function(x){ document.getElementById(x[1]).classList.remove('on'); document.getElementById(x[0]).classList.remove('on'); });
+      if(!on){ pane.classList.add('on'); btn.classList.add('on'); }
+    };
+  });
+  document.getElementById('bc').click();
+}
+if(isV){ document.getElementById('S').hidden=true; document.getElementById('V').hidden=false; bootViewer(); }
+else { document.getElementById('S').hidden=false; bootSender(); }
+})();
+</script>
+</body>
+</html>
